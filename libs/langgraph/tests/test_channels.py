@@ -105,6 +105,48 @@ def test_binop() -> None:
     assert channel.get() == 10
 
 
+def test_binop_overwrite_when_missing() -> None:
+    # A reducer-typed channel whose type has no zero-arg constructor (here a
+    # dataclass requiring fields) leaves self.value as MISSING after __init__.
+    # If the first write is an Overwrite (the documented reducer-bypass), the
+    # channel must store the unwrapped inner value, not the raw Overwrite wrapper
+    # — matching the non-MISSING path and DeltaChannel.
+    from dataclasses import dataclass
+
+    @dataclass
+    class S:
+        a: int
+        b: int
+
+    def merge(x: S, y: S) -> S:
+        return S(x.a + y.a, x.b + y.b)
+
+    channel = BinaryOperatorAggregate(S, merge)
+    assert channel.value is MISSING  # S() raises (requires fields)
+
+    # RED before fix: get() returns the raw Overwrite(value=S(1, 2)) wrapper.
+    channel.update([Overwrite(value=S(1, 2))])
+    assert channel.get() == S(1, 2)
+
+    # RED before fix: operator(Overwrite(...), S(10, 20)) -> AttributeError.
+    channel.update([S(10, 20)])
+    assert channel.get() == S(11, 22)
+
+
+def test_binop_concurrent_overwrite_when_missing_still_errors() -> None:
+    # Seeding from MISSING must still reject two Overwrites in one super-step.
+    from dataclasses import dataclass
+
+    @dataclass
+    class S:
+        a: int
+
+    channel = BinaryOperatorAggregate(S, lambda x, y: S(x.a + y.a))
+    assert channel.value is MISSING
+    with pytest.raises(InvalidUpdateError):
+        channel.update([Overwrite(value=S(1)), Overwrite(value=S(2))])
+
+
 def test_untracked_value() -> None:
     channel = UntrackedValue(dict).from_checkpoint(MISSING)
     assert channel.ValueType is dict

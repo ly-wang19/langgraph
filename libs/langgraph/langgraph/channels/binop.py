@@ -109,10 +109,22 @@ class BinaryOperatorAggregate(Generic[Value], BaseChannel[Value, Value, Value]):
     def update(self, values: Sequence[Value]) -> bool:
         if not values:
             return False
-        if self.value is MISSING:
-            self.value = values[0]
-            values = values[1:]
         seen_overwrite: bool = False
+        if self.value is MISSING:
+            # The channel never got a base value because its type has no zero-arg
+            # constructor (e.g. a Union/Optional, or a dataclass/model requiring
+            # fields), so __init__ left self.value as MISSING. Seed from the first
+            # write, unwrapping an Overwrite so we store the inner value rather than
+            # the raw wrapper — mirroring the non-MISSING handling below (and
+            # DeltaChannel). Otherwise a reader would receive the Overwrite wrapper
+            # and a later reducer call would crash on it.
+            is_overwrite, overwrite_value = _get_overwrite(values[0])
+            if is_overwrite:
+                self.value = overwrite_value
+                seen_overwrite = True
+            else:
+                self.value = values[0]
+            values = values[1:]
         for value in values:
             is_overwrite, overwrite_value = _get_overwrite(value)
             if is_overwrite:
